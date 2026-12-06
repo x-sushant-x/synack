@@ -10,6 +10,7 @@ fn main() -> std::io::Result<()> {
     for stream in ln.incoming() {
         match stream {
             Ok(stream) => {
+                println!("New Connection: {}", stream.peer_addr()?);
                 handle(stream);
             }
             Err(e) => {
@@ -31,7 +32,8 @@ fn handle(mut stream: TcpStream) {
                 break;
             }
             Ok(total_bytes) => {
-                println!("Received: {:?}", &buf[..total_bytes]);
+                let data = String::from_utf8_lossy(&buf[..total_bytes]).into_owned();
+                println!("Received: {:}", data);
 
                 if let Err(e) = stream.write_all("Response From Demo Server".as_bytes()) {
                     println!("Failed to write to client: {}", e);
