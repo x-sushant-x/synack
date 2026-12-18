@@ -1,7 +1,7 @@
 use std::{
-    io::{self, copy},
+    io::{self, Error, copy},
     net::{Shutdown, TcpListener, TcpStream},
-    thread,
+    thread::{self, JoinHandle},
 };
 
 fn main() -> io::Result<()> {
@@ -32,35 +32,17 @@ fn handle_client(client: TcpStream) -> io::Result<()> {
     println!("Connected to backend");
 
     // Clone handles to allow independent read/write directions.
-    let mut client_reader = client.try_clone()?;
-    let mut backend_writer = backend.try_clone()?;
+    let client_reader = client.try_clone()?;
+    let backend_writer = backend.try_clone()?;
 
-    let mut backend_reader = backend.try_clone()?;
-    let mut client_writer = client.try_clone()?;
+    let backend_reader = backend.try_clone()?;
+    let client_writer = client.try_clone()?;
 
     // Client -> Backend
-    let client_to_backend = thread::spawn(move || -> io::Result<()> {
-        let result = copy(&mut client_reader, &mut backend_writer);
-
-        // Propagate client's write-side shutdown to backend.
-        let _ = backend_writer.shutdown(Shutdown::Write);
-
-        result.map(|bytes| {
-            println!("Client -> Backend: {} bytes", bytes);
-        })
-    });
+    let client_to_backend = client_to_backend(client_reader, backend_writer);
 
     // Backend -> Client
-    let backend_to_client = thread::spawn(move || -> io::Result<()> {
-        let result = copy(&mut backend_reader, &mut client_writer);
-
-        // Propagate backend's write-side shutdown to client.
-        let _ = client_writer.shutdown(Shutdown::Write);
-
-        result.map(|bytes| {
-            println!("Backend -> Client: {} bytes", bytes);
-        })
-    });
+    let backend_to_client = backend_to_client(backend_reader, client_writer);
 
     client_to_backend
         .join()
@@ -75,12 +57,33 @@ fn handle_client(client: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
-// fn forward_to_backend(buf: &[u8], total_bytes: usize) -> Result<Vec<u8>, Error> {
-//     let mut conn = TcpStream::connect("127.0.0.1:8080")?;
-//     conn.write_all(&buf[..total_bytes])?;
-//
-//     let mut resp_buf = [0; 1024];
-//     let bytes = conn.read(&mut resp_buf)?;
-//
-//     Ok(resp_buf[..bytes].to_vec())
-// }
+fn client_to_backend(
+    mut client_reader: TcpStream,
+    mut backend_writer: TcpStream,
+) -> JoinHandle<Result<(), Error>> {
+    thread::spawn(move || -> Result<(), io::Error> {
+        let result = copy(&mut client_reader, &mut backend_writer);
+
+        let _ = backend_writer.shutdown(Shutdown::Write);
+
+        result.map(|bytes| {
+            println!("Client -> Backend: {}", bytes);
+        })
+    })
+}
+
+fn backend_to_client(
+    mut backend_reader: TcpStream,
+    mut client_writer: TcpStream,
+) -> JoinHandle<Result<(), Error>> {
+    thread::spawn(move || -> Result<(), io::Error> {
+        let result = copy(&mut backend_reader, &mut client_writer);
+
+        // Propagate backend's write-side shutdown to client.
+        let _ = client_writer.shutdown(Shutdown::Write);
+
+        result.map(|bytes| {
+            println!("Backend -> Client: {} bytes", bytes);
+        })
+    })
+}
