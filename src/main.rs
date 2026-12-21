@@ -32,6 +32,8 @@ fn handle_client(client: TcpStream) -> io::Result<()> {
     println!("Connected to backend");
 
     // Clone handles to allow independent read/write directions.
+    // try_clone() create multiple handles of same underlying socket.
+    // Any action on any handler will affect underlying socket.
     let client_reader = client.try_clone()?;
     let backend_writer = backend.try_clone()?;
 
@@ -62,16 +64,29 @@ fn client_to_backend(
     mut backend_writer: TcpStream,
 ) -> JoinHandle<Result<(), Error>> {
     thread::spawn(move || -> Result<(), io::Error> {
+        // copy keeps reading from client and writing to the backend
+        // until EOF is encountered.
         let result = copy(&mut client_reader, &mut backend_writer);
 
+        // Backend does not know when the client has finished sending data.
+        // Shutdown is required to tell receiving side that no more data will be sent.
+        // It tells OS "I've finished sending data through this conncection and don't send anything else"
+        // At TCP level a FIN packet will be sent.
+        // Backend will receive EOF if it try to read.
+        // This will not close entire TCP connection. Just writing will be closed.
+        // Backend can still send data.
+        // This is called TCP Half Close.
         let _ = backend_writer.shutdown(Shutdown::Write);
 
         result.map(|bytes| {
-            println!("Client -> Backend: {}", bytes);
+            println!("Client -> Backend: {} bytes", bytes);
         })
     })
 }
 
+// Same TCP Half Close mechanism is used.
+// When backend stops finishes sending data notify the client that
+// no more data is comming.
 fn backend_to_client(
     mut backend_reader: TcpStream,
     mut client_writer: TcpStream,

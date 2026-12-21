@@ -24,26 +24,26 @@ fn main() -> std::io::Result<()> {
 
 fn handle(mut stream: TcpStream) {
     let mut buf = [0; 1024];
+    let mut received = Vec::new();
 
     loop {
         match stream.read(&mut buf) {
             Ok(0) => {
-                println!("Connection Closed!");
+                println!("EOF Received!");
                 break;
             }
             Ok(total_bytes) => {
-                let data = String::from_utf8_lossy(&buf[..total_bytes]).into_owned();
-                println!("Received: {:}", data);
-
-                if let Err(e) = stream.write_all("Response From Demo Server".as_bytes()) {
-                    println!("Failed to write to client: {}", e);
-                    break;
-                }
+                received.extend_from_slice(&buf[..total_bytes]);
             }
             Err(e) => {
                 println!("Failed to read from connection: {}", e);
                 break;
             }
         }
+    }
+
+    println!("Received: {}", String::from_utf8_lossy(&received));
+    if let Err(e) = stream.write_all(b"Response From Client") {
+        println!("Failed to write to client: {}", e);
     }
 }
