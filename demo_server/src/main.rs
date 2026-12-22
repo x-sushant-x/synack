@@ -1,6 +1,7 @@
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{TcpListener, TcpStream},
+    thread,
 };
 
 fn main() -> std::io::Result<()> {
@@ -10,8 +11,11 @@ fn main() -> std::io::Result<()> {
     for stream in ln.incoming() {
         match stream {
             Ok(stream) => {
-                println!("New Connection: {}", stream.peer_addr()?);
-                handle(stream);
+                thread::spawn(|| {
+                    if let Err(e) = handle(stream) {
+                        eprintln!("Connection error: {}", e);
+                    }
+                });
             }
             Err(e) => {
                 println!("error: {}", e);
@@ -22,7 +26,9 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 
-fn handle(mut stream: TcpStream) {
+fn handle(mut stream: TcpStream) -> io::Result<()> {
+    println!("New Connection: {}", stream.peer_addr()?);
+
     let mut buf = [0; 1024];
     let mut received = Vec::new();
 
@@ -46,4 +52,6 @@ fn handle(mut stream: TcpStream) {
     if let Err(e) = stream.write_all(b"Response From Client") {
         println!("Failed to write to client: {}", e);
     }
+
+    Ok(())
 }
