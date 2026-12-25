@@ -8,6 +8,10 @@
 - How do you clean up completed threads?
 */
 
+/*
+ * TODO - Add OS Level Event Pooling
+ */
+
 use std::{
     io::{self, Error, copy},
     net::{Shutdown, TcpListener, TcpStream},
@@ -89,6 +93,7 @@ fn handle_client(client: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+#[allow(unused)]
 fn client_to_backend(
     mut client_reader: TcpStream,
     mut backend_writer: TcpStream,
