@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+mio = { version = "1.2.6", features = ["os-poll", "net"] }
+
 
 [workspace]
 members = ["demo_server"]

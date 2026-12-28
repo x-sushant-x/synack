@@ -1,26 +1,43 @@
 /*
-* Next Steps
-- What happens if 10,000 clients connect?
-- Does creating two threads per connection scale?
-- What happens when the OS runs out of file descriptors?
-- What happens if the backend is unavailable?
-- How do you limit the maximum concurrent connections?
-- How do you clean up completed threads?
-*/
-
-/*
  * TODO - Add OS Level Event Pooling
  */
 
 use std::{
+    collections::{HashMap, VecDeque},
     io::{self, Error, copy},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::Shutdown,
     thread::{self, JoinHandle},
 };
 
+use mio::{
+    Events, Interest, Poll, Token,
+    net::{TcpListener, TcpStream},
+};
+
+const LISTENER: Token = Token(0);
+const BUFFER_SIZE: usize = 16 * 1024;
+
+struct Connection {
+    client: TcpStream,
+    backend: TcpStream,
+    client_to_backend: VecDeque<u8>,
+    backend_to_client: VecDeque<u8>,
+    client_eof: bool,
+    backend_eof: bool,
+    backend_connecting: bool,
+}
+
 fn main() -> io::Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:7878")?;
+    let poll = Poll::new()?;
+    let events = Events::with_capacity(1024);
+
+    let mut listener = TcpListener::bind("127.0.0.1:7878".parse().unwrap())?;
     println!("Reverse proxy listening on port 7878");
+
+    poll.registry()
+        .register(&mut listener, LISTENER, Interest::READABLE)?;
+
+    let connections: HashMap<usize, Connection> = HashMap::new();
 
     for stream in listener.incoming() {
         match stream {
