@@ -7,7 +7,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use libc::{EV_ADD, EV_ENABLE, EVFILT_READ, kevent, kqueue};
+use libc::{EV_ADD, EV_ENABLE, EVFILT_READ, EVFILT_WRITE, kevent, kqueue};
 
 fn main() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:7878")?;
@@ -17,27 +17,10 @@ fn main() -> io::Result<()> {
         panic!("unable to create kqueue: {}", io::Error::last_os_error())
     }
 
-    let socket_fd = listener.as_raw_fd();
+    let socket_fd = listener.as_raw_fd() as usize;
 
-    let mut change: kevent = unsafe { zeroed() };
-    change.ident = socket_fd as _; // Object (FD) we want to monitor
-    change.filter = EVFILT_READ; // Type of event we are interested in.
-    change.flags = EV_ADD | EV_ENABLE; // Flags to add event registration and enable event notifications.
-
-    /*
-     * 1. kq -> Kqueue to operate on.
-     * 2. &change -> Pointer to our event registration struct.
-     * 3. 1 -> Number of events we are submitting.
-     * 4. ptr::null_mut() -> This is where returned events would be written. Not needed.
-     * 5. 0 -> Max no. of returned events. We don't want events right now. We are just registering.
-     * 6. ptr:null() -> Timeout. No timeout supplied for now.
-     */
-    let result = unsafe { kevent(kq, &change, 1, ptr::null_mut(), 0, ptr::null()) };
-    if result == -1 {
-        panic!(
-            "unable to create result variable: {}",
-            io::Error::last_os_error()
-        )
+    if let Err(e) = register_read(kq, socket_fd) {
+        panic!("unable to register read events on listener: {e}")
     }
 
     println!("Reverse proxy listening on port 7878");
@@ -65,30 +48,57 @@ fn main() -> io::Result<()> {
         }
 
         for event in &events[..n as usize] {
-            let event_fd = event.ident as i32;
+            let event_fd = event.ident;
 
             if event_fd == socket_fd {
-                let (stream, addr) = listener.accept()?;
+                let (conn, addr) = listener.accept()?;
                 println!("New Connection: {addr}");
-                drop(stream);
+
+                if let Err(e) = register_read(kq, conn.as_raw_fd() as _) {
+                    println!("Error while registering read: {e}");
+                    drop(conn);
+                }
             }
         }
     }
+}
 
-    // for stream in listener.incoming() {
-    //     match stream {
-    //         Ok(client) => {
-    //             thread::spawn(move || {
-    //                 if let Err(e) = handle_client(client) {
-    //                     eprintln!("Connection error: {}", e);
-    //                 }
-    //             });
-    //         }
-    //         Err(e) => {
-    //             eprintln!("Connection failed: {}", e);
-    //         }
-    //     }
-    // }
+// register_read register a new fd to monitor for read events in kqueue.
+fn register_read(kq: i32, fd: usize) -> io::Result<()> {
+    let mut event: kevent = unsafe { zeroed() };
+    event.ident = fd; // FD we want to monitor.
+    event.filter = EVFILT_READ; // Type of event we are interested in. Read in this case.
+    event.flags = EV_ADD | EV_ENABLE; // Flag for adding event registration and enabling events.
+
+    /*
+     * 1. Kqueue to operate on.
+     * 2. Pointer to our event struct that need to be registered.
+     * 3. Number of events we are submitting.
+     * 4. This is where returned events would be written. Not needed.
+     * 5. Max number of returned events. We don't want events right now. We are just registering.
+     * 6. Timeout. No timeout supplied for now.
+     */
+    let result = unsafe { kevent(kq, &event, 1, ptr::null_mut(), 0, ptr::null()) };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+
+    Ok(())
+}
+
+// register_write register a new fd to monitor for write events in kqueue.
+fn register_write(kq: i32, fd: usize) -> io::Result<()> {
+    let mut event: kevent = unsafe { zeroed() };
+    event.ident = fd;
+    event.filter = EVFILT_WRITE;
+    event.flags = EV_ADD | EV_ENABLE;
+
+    let result = unsafe { kevent(kq, &event, 1, ptr::null_mut(), 0, ptr::null()) };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+
+    Ok(())
 }
 
 fn handle_client(client: TcpStream) -> io::Result<()> {
