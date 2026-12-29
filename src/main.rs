@@ -1,60 +1,94 @@
-/*
- * TODO - Add OS Level Event Pooling
- */
-
 use std::{
-    collections::{HashMap, VecDeque},
-    io::{self, Error, copy},
-    net::Shutdown,
+    io::{self, Error, ErrorKind, copy},
+    mem::zeroed,
+    net::{Shutdown, TcpListener, TcpStream},
+    os::fd::AsRawFd,
+    ptr,
     thread::{self, JoinHandle},
 };
 
-use mio::{
-    Events, Interest, Poll, Token,
-    net::{TcpListener, TcpStream},
-};
-
-const LISTENER: Token = Token(0);
-const BUFFER_SIZE: usize = 16 * 1024;
-
-struct Connection {
-    client: TcpStream,
-    backend: TcpStream,
-    client_to_backend: VecDeque<u8>,
-    backend_to_client: VecDeque<u8>,
-    client_eof: bool,
-    backend_eof: bool,
-    backend_connecting: bool,
-}
+use libc::{EV_ADD, EV_ENABLE, EVFILT_READ, kevent, kqueue};
 
 fn main() -> io::Result<()> {
-    let poll = Poll::new()?;
-    let events = Events::with_capacity(1024);
+    let listener = TcpListener::bind("127.0.0.1:7878")?;
 
-    let mut listener = TcpListener::bind("127.0.0.1:7878".parse().unwrap())?;
+    let kq = unsafe { kqueue() };
+    if kq == -1 {
+        panic!("unable to create kqueue: {}", io::Error::last_os_error())
+    }
+
+    let socket_fd = listener.as_raw_fd();
+
+    let mut change: kevent = unsafe { zeroed() };
+    change.ident = socket_fd as _; // Object (FD) we want to monitor
+    change.filter = EVFILT_READ; // Type of event we are interested in.
+    change.flags = EV_ADD | EV_ENABLE; // Flags to add event registration and enable event notifications.
+
+    /*
+     * 1. kq -> Kqueue to operate on.
+     * 2. &change -> Pointer to our event registration struct.
+     * 3. 1 -> Number of events we are submitting.
+     * 4. ptr::null_mut() -> This is where returned events would be written. Not needed.
+     * 5. 0 -> Max no. of returned events. We don't want events right now. We are just registering.
+     * 6. ptr:null() -> Timeout. No timeout supplied for now.
+     */
+    let result = unsafe { kevent(kq, &change, 1, ptr::null_mut(), 0, ptr::null()) };
+    if result == -1 {
+        panic!(
+            "unable to create result variable: {}",
+            io::Error::last_os_error()
+        )
+    }
+
     println!("Reverse proxy listening on port 7878");
 
-    poll.registry()
-        .register(&mut listener, LISTENER, Interest::READABLE)?;
+    let mut events: [kevent; 1024] = unsafe { zeroed() };
 
-    let connections: HashMap<usize, Connection> = HashMap::new();
+    loop {
+        let n = unsafe {
+            kevent(
+                kq,
+                ptr::null(),
+                0,
+                events.as_mut_ptr(),
+                events.len() as _,
+                ptr::null(),
+            )
+        };
 
-    for stream in listener.incoming() {
-        match stream {
-            Ok(client) => {
-                thread::spawn(move || {
-                    if let Err(e) = handle_client(client) {
-                        eprintln!("Connection error: {}", e);
-                    }
-                });
+        if n == -1 {
+            let err = io::Error::last_os_error();
+            if err.kind() == ErrorKind::Interrupted {
+                continue;
             }
-            Err(e) => {
-                eprintln!("Connection failed: {}", e);
+            return Err(err);
+        }
+
+        for event in &events[..n as usize] {
+            let event_fd = event.ident as i32;
+
+            if event_fd == socket_fd {
+                let (stream, addr) = listener.accept()?;
+                println!("New Connection: {addr}");
+                drop(stream);
             }
         }
     }
 
-    Ok(())
+    // for stream in listener.incoming() {
+    //     match stream {
+    //         Ok(client) => {
+    //             thread::spawn(move || {
+    //                 if let Err(e) = handle_client(client) {
+    //                     eprintln!("Connection error: {}", e);
+    //                 }
+    //             });
+    //         }
+    //         Err(e) => {
+    //             eprintln!("Connection failed: {}", e);
+    //         }
+    //     }
+    // }
 }
 
 fn handle_client(client: TcpStream) -> io::Result<()> {
