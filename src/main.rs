@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::{self, Error, ErrorKind, copy},
     mem::zeroed,
     net::{Shutdown, TcpListener, TcpStream},
@@ -7,23 +8,31 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+mod types;
+
 use libc::{EV_ADD, EV_ENABLE, EVFILT_READ, EVFILT_WRITE, kevent, kqueue};
+
+use crate::types::{Connection, SocketInfo};
 
 fn main() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:7878")?;
+    listener.set_nonblocking(true)?;
 
     let kq = unsafe { kqueue() };
     if kq == -1 {
         panic!("unable to create kqueue: {}", io::Error::last_os_error())
     }
 
-    let socket_fd = listener.as_raw_fd() as usize;
+    let listener_fd = listener.as_raw_fd() as usize;
 
-    if let Err(e) = register_read(kq, socket_fd) {
+    if let Err(e) = register_read(kq, listener_fd) {
         panic!("unable to register read events on listener: {e}")
     }
 
-    println!("Reverse proxy listening on port 7878");
+    println!("synack listening on port 7878");
+
+    let mut connections: HashMap<usize, Connection> = HashMap::new();
+    let mut socket_map: HashMap<usize, SocketInfo> = HashMap::new();
 
     let mut events: [kevent; 1024] = unsafe { zeroed() };
 
@@ -48,15 +57,16 @@ fn main() -> io::Result<()> {
         }
 
         for event in &events[..n as usize] {
-            let event_fd = event.ident;
+            let fd = event.ident;
 
-            if event_fd == socket_fd {
-                let (conn, addr) = listener.accept()?;
+            if fd == listener_fd {
+                let (client, addr) = listener.accept()?;
+                client.set_nonblocking(true)?;
                 println!("New Connection: {addr}");
 
-                if let Err(e) = register_read(kq, conn.as_raw_fd() as _) {
+                if let Err(e) = register_read(kq, client.as_raw_fd() as _) {
                     println!("Error while registering read: {e}");
-                    drop(conn);
+                    drop(client);
                 }
             }
         }
@@ -102,8 +112,6 @@ fn register_write(kq: i32, fd: usize) -> io::Result<()> {
 }
 
 fn handle_client(client: TcpStream) -> io::Result<()> {
-    println!("New connection: {}", client.peer_addr()?);
-
     let backend = TcpStream::connect("127.0.0.1:8080")?;
 
     println!("Connected to backend");
